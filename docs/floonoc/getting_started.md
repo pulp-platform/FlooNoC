@@ -176,7 +176,10 @@ traffic_flows:
     endpoint: [1, 0]
     rw: write
     start_time: 1000
-    qos: 4
+    qos:
+      priority: 4
+      target_execution_time: 40000
+      target_throughput: 50
     narrow_burst:
       number: 4
       length: 8
@@ -196,7 +199,15 @@ Each traffic flow accepts the following fields:
 | `narrow_burst` | burst | Transfers issued over the *narrow* NoC. |
 | `wide_burst` | burst | Transfers issued over the *wide* NoC. |
 | `start_time` | int | Optional, defaults to `0`. Clock cycle at which the initiator DMAs release the jobs of this flow, counted from the start of the simulation (cycle 0 is the cycle in which the DMAs are started). All jobs of the flow are released at this cycle and run back to back. |
-| `qos` | int | Optional, defaults to `0`. AXI4 QoS level (`AxQOS`, 0-15) of the AR and AW requests of this flow. |
+| `qos` | qos | Optional, defaults to priority `0` and no targets. Priority and performance targets of this flow. |
+
+The *qos* descriptor has three fields, each optional:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `priority` | int | Defaults to `0`. AXI4 QoS level (`AxQOS`, 0-15) of the AR and AW requests of this flow. |
+| `target_execution_time` | int | Clock cycles within which the flow should complete, from its release (`start_time`) to the end of its last transfer. Not negative. |
+| `target_throughput` | number | Bandwidth the flow should get, in percent of a link. From `0` to `100`. |
 
 Both `narrow_burst` and `wide_burst` take a *burst* descriptor with two fields:
 
@@ -238,7 +249,28 @@ Currently supported traffic types are:
 | `hotspot_boundary` | Traffic goes to a single hotspot node on the boundary. |
 | `matmul` | Each node performs a blocked matrix-multiplication-like access pattern to HBM. |
 
-The number and length of the generated bursts can be tuned with the `--num-narrow-bursts`, `--num-wide-bursts`, `--narrow-burst-length` and `--wide-burst-length` options (see `floogen traffic --help`). Built-in patterns release all jobs at cycle 0 with QoS 0.
+The number and length of the generated bursts can be tuned with the `--num-narrow-bursts`, `--num-wide-bursts`, `--narrow-burst-length` and `--wide-burst-length` options (see `floogen traffic --help`). Built-in patterns release all jobs at cycle 0 with priority 0.
+
+#### Job Files
+
+`floogen traffic` writes one job file per DMA of the mesh (see the [CLI documentation](../floogen/cli.md) for their names), and each DMA test node reads its own. A job file is a list of jobs, one after the other, each with one value per line:
+
+| Line | Value | Example |
+| :--- | :--- | :--- |
+| 1 | Release cycle (`start_time` of the flow) | `1000` |
+| 2 | AXI4 QoS level (`qos.priority` of the flow) | `4` |
+| 3 | Length of the transfer, in bytes | `64` |
+| 4 | Source address, in hexadecimal | `0x0` |
+| 5 | Destination address, in hexadecimal | `0x10000` |
+| 6 | Source protocol (`0` is AXI4) | `0` |
+| 7 | Destination protocol (`0` is AXI4) | `0` |
+| 8 | Maximum source burst length, in beats | `256` |
+| 9 | Maximum destination burst length, in beats | `256` |
+| 10 | AW decoupling flag (`0` or `1`) | `0` |
+| 11 | R-W decoupling flag (`0` or `1`) | `0` |
+| 12 | Number of injected errors, then one line per error (`floogen` injects none) | `0` |
+
+Lines 3 to 12 are the job format of the [iDMA](https://github.com/pulp-platform/iDMA/tree/master/jobs), which describes them in more detail. The first two are read by the DMA test node: it holds back a job until its release cycle, counted from the cycle in which the DMAs are started, and sets the QoS level of the job's AR and AW requests. An empty job file leaves its DMA idle.
 
 ### Running Mesh Testbenches
 

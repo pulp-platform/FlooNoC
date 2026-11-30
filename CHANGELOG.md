@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ### Added
 
 #### FlooGen
-- Traffic flows accept an optional `start_time` field, the clock cycle at which the initiator DMAs release the jobs, and an optional `qos`, the AXI4 QoS level field (4-bits) of their AR and AW requests. Both default to `0`. See the [traffic configuration documentation](docs/floonoc/getting_started.md#traffic-configuration-file).
-- New example traffic configurations `nw_mesh_xy_qos.yml` and `axi_mesh_xy_qos.yml`, with staggered release cycles, different QoS levels and idle nodes, run in CI.
+- Traffic flows accept an optional `start_time` field, the clock cycle at which the initiator DMAs release the jobs (default `0`), and an optional `qos`: the `priority`, the AXI4 QoS level field (4-bits) of their AR and AW requests (default `0`), and two optional performance targets, `target_execution_time` in clock cycles and `target_throughput` in percent of a link. Only the priority reaches the job files. `floogen traffic --verbose` prints the priority and the targets. See the [traffic configuration documentation](docs/floonoc/getting_started.md#traffic-configuration-file).
+- New example traffic configurations `nw_mesh_xy_qos.yml` and `axi_mesh_xy_qos.yml`, with staggered release cycles, different priorities and targets, and idle nodes, run in CI.
 
 #### Hardware
 - The DMA test node releases each job at its release cycle and sets the QoS level of its AR and AW requests from the job file. It checks that its requests towards the network interface do not start before the release cycle of its first job and carry the QoS level of its jobs, and that a DMA without jobs sends no request.
