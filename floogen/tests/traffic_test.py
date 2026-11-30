@@ -115,6 +115,15 @@ def test_traffic_stream_defaults():
         ("qos", {"priority": 3, "target_throughput": 100.5}),
         ("qos", {"priority": 3, "deadline": 1000}),
         ("start_time", 1.5),
+        # Strict fields: no booleans, quoted numbers or whole floats for an integer.
+        ("start_time", True),
+        ("start_time", "500"),
+        ("qos", {"priority": True}),
+        ("qos", {"priority": "5"}),
+        ("qos", {"target_execution_time": 40000.0}),
+        ("qos", {"target_execution_time": "40000"}),
+        ("qos", {"target_throughput": True}),
+        ("qos", {"target_throughput": "50"}),
     ],
 )
 def test_traffic_stream_rejects_invalid_values(field, value):
@@ -147,7 +156,13 @@ def test_qos_targets():
 
 
 @pytest.mark.parametrize(
-    "qos", [{"target_execution_time": 0}, {"target_throughput": 0}, {"target_throughput": 100}]
+    "qos",
+    [
+        {"target_execution_time": 0},
+        {"target_throughput": 0},
+        {"target_throughput": 100},
+        {"target_throughput": 100.0},
+    ],
 )
 def test_qos_accepts_boundary_targets(qos):
     assert TrafficStream.model_validate(_flow(qos=qos)).qos == Qos(**qos)

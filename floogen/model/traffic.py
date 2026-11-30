@@ -90,9 +90,9 @@ class Qos(ConfigModel):
     error, not a value. `target_throughput` takes an integer too.
     """
 
-    priority: int = Field(default=0, ge=0, le=AXI_QOS_MAX)
-    target_execution_time: int | None = Field(default=None, ge=0)
-    target_throughput: float | None = Field(default=None, ge=0, le=100)
+    priority: int = Field(default=0, ge=0, le=AXI_QOS_MAX, strict=True)
+    target_execution_time: int | None = Field(default=None, ge=0, strict=True)
+    target_throughput: float | None = Field(default=None, ge=0, le=100, strict=True)
 
 
 class TrafficStream(ConfigModel):
@@ -108,7 +108,7 @@ class TrafficStream(ConfigModel):
         wide_burst (List[Burst]): Wide bursts to generate for this flow.
         start_time (int): Clock cycle, counted from the start of the simulation, at which the
             initiator DMAs release the jobs of this flow. All jobs are released at this cycle
-            and run back to back. Defaults to 0.
+            and run back to back. Defaults to 0. Strict, like the fields of `Qos`.
         qos (Qos): Priority and performance targets of this flow (see `Qos`). Defaults to
             priority 0 and no targets.
     """
@@ -119,7 +119,7 @@ class TrafficStream(ConfigModel):
     rw: str
     narrow_burst: OneOrMany[Burst]
     wide_burst: OneOrMany[Burst]
-    start_time: int = Field(default=0, ge=0, le=RELEASE_CYCLE_MAX)
+    start_time: int = Field(default=0, ge=0, le=RELEASE_CYCLE_MAX, strict=True)
     qos: Qos = Field(default_factory=Qos)
 
     # Resolved using FlooNoC model
