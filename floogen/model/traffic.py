@@ -17,7 +17,8 @@ import random
 from pathlib import Path
 
 import ruamel.yaml
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from floogen.model.config import ConfigModel, OneOrMany
 from floogen.model.network import Network
@@ -73,6 +74,27 @@ class Burst(ConfigModel):
     data_width: int | None = None
 
 
+class Qos(ConfigModel):
+    """Quality of service of a traffic flow: its priority and its performance targets.
+
+    Attributes:
+        priority (int): AXI4 QoS level (AxQOS, 0-15) of the AR and AW requests of the flow.
+            Defaults to 0.
+        target_execution_time (Optional[int]): Clock cycles within which the flow should
+            complete, from its release (`start_time`) to the end of its last transfer.
+            Optional.
+        target_throughput (Optional[float]): Bandwidth the flow should get, in percent of a
+            link. Optional.
+
+    The fields are strict: a boolean (`true` would be read as 1) or a quoted number is an
+    error, not a value. `target_throughput` takes an integer too.
+    """
+
+    priority: int = Field(default=0, ge=0, le=AXI_QOS_MAX)
+    target_execution_time: int | None = Field(default=None, ge=0)
+    target_throughput: float | None = Field(default=None, ge=0, le=100)
+
+
 class TrafficStream(ConfigModel):
     """Traffic stream between an initiator and an endpoint.
 
@@ -87,8 +109,8 @@ class TrafficStream(ConfigModel):
         start_time (int): Clock cycle, counted from the start of the simulation, at which the
             initiator DMAs release the jobs of this flow. All jobs are released at this cycle
             and run back to back. Defaults to 0.
-        qos (int): AXI4 QoS level (AxQOS, 0-15) of the AR and AW requests of this flow.
-            Defaults to 0.
+        qos (Qos): Priority and performance targets of this flow (see `Qos`). Defaults to
+            priority 0 and no targets.
     """
 
     name: str
@@ -98,11 +120,23 @@ class TrafficStream(ConfigModel):
     narrow_burst: OneOrMany[Burst]
     wide_burst: OneOrMany[Burst]
     start_time: int = Field(default=0, ge=0, le=RELEASE_CYCLE_MAX)
-    qos: int = Field(default=0, ge=0, le=AXI_QOS_MAX)
+    qos: Qos = Field(default_factory=Qos)
 
     # Resolved using FlooNoC model
     initiator_addr: int | None = None
     endpoint_addr: int | None = None
+
+    @field_validator("qos", mode="before")
+    @classmethod
+    def _qos_is_a_mapping(cls, value: object) -> object:
+        """Reject a bare QoS priority level with the form to write instead."""
+        if isinstance(value, int) and not isinstance(value, bool):
+            raise PydanticCustomError(
+                "qos_level",
+                "`qos: {level}` is no longer accepted: write `qos: {priority: {level}}`",
+                {"level": value},
+            )
+        return value
 
 
 class Traffic(ConfigModel):
@@ -237,6 +271,16 @@ def resolve_traffic_model(
     return traffic_model
 
 
+def _targets_str(qos: Qos) -> str:
+    """Describe the performance targets of a flow, or `none` when it has none."""
+    targets = []
+    if qos.target_execution_time is not None:
+        targets.append(f"execution time {qos.target_execution_time} cycles")
+    if qos.target_throughput is not None:
+        targets.append(f"throughput {qos.target_throughput:g} %")
+    return ", ".join(targets) or "none"
+
+
 def print_traffic_model(traffic_model: Traffic):
     """Print a summary of all traffic flows in the traffic model."""
     print("\n=== Traffic Model ===")
@@ -248,7 +292,8 @@ def print_traffic_model(traffic_model: Traffic):
         print(f"    Endpoint  : {flow.endpoint}  addr={ep_addr_str}")
         print(f"    R/W       : {flow.rw}")
         print(f"    Start time: {flow.start_time} cycles")
-        print(f"    QoS       : {flow.qos}")
+        print(f"    Priority  : {flow.qos.priority}")
+        print(f"    Targets   : {_targets_str(flow.qos)}")
         narrow_str = (
             ", ".join(
                 f"(num={b.number}, len={b.length}, dw={b.data_width})" for b in flow.narrow_burst
@@ -344,7 +389,8 @@ def gen_traffic_cfg(
         assert local_addr is not None and ext_addr is not None  # checked above
         src_addr = ext_addr if flow.rw == "read" else local_addr
         dst_addr = local_addr if flow.rw == "read" else ext_addr
-        start, qos = flow.start_time, flow.qos
+        # The job files carry the priority only: the targets do not reach the hardware.
+        start, qos = flow.start_time, flow.qos.priority
 
         wide_jobs = ""
         for burst in flow.wide_burst:

@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from floogen.config_parser import parse_config
 from floogen.model.network import Network
 from floogen.model.traffic import (
+    Qos,
     Traffic,
     TrafficStream,
     _gen_job_str,
@@ -92,32 +93,68 @@ def test_builtin_traffic_uses_mesh_coordinates_for_all_routing_algorithms(tmp_pa
 
 
 def test_traffic_stream_defaults():
-    """Without `start_time` and `qos`, a flow starts at cycle 0 with QoS 0."""
+    """Without `start_time` and `qos`, a flow starts at cycle 0 with priority 0 and no targets."""
     flow = TrafficStream.model_validate(_flow())
     assert flow.start_time == 0
-    assert flow.qos == 0
+    assert flow.qos == Qos(priority=0, target_execution_time=None, target_throughput=None)
 
 
 @pytest.mark.parametrize(
     "field, value",
     [
-        ("qos", -1),
-        ("qos", 16),
+        ("qos", 3),
+        ("qos", {"priority": -1}),
         ("start_time", -1),
         ("start_time", 2**32),
         ("qos", "high"),
+        ("qos", True),
+        ("qos", {"priority": 16}),
+        ("qos", {"priority": 3, "target_execution_time": -1}),
+        ("qos", {"priority": 3, "target_execution_time": 1.5}),
+        ("qos", {"priority": 3, "target_throughput": -0.5}),
+        ("qos", {"priority": 3, "target_throughput": 100.5}),
+        ("qos", {"priority": 3, "deadline": 1000}),
         ("start_time", 1.5),
     ],
 )
 def test_traffic_stream_rejects_invalid_values(field, value):
-    """`qos` is a 4-bit AXI QoS level and `start_time` a non-negative cycle count."""
+    """The priority is a 4-bit AXI QoS level, the targets are not negative, a throughput is at
+    most 100 % of a link, and `start_time` is a non-negative cycle count."""
     with pytest.raises(ValidationError):
         TrafficStream.model_validate(_flow(**{field: value}))
 
 
-@pytest.mark.parametrize("field, value", [("qos", 0), ("qos", 15), ("start_time", 2**32 - 1)])
-def test_traffic_stream_accepts_boundary_values(field, value):
-    assert getattr(TrafficStream.model_validate(_flow(**{field: value})), field) == value
+def test_qos_bare_level_names_the_form_to_write():
+    """`qos: <level>`, the form of traffic files without targets, is an error that says what to
+    write instead."""
+    with pytest.raises(ValidationError, match=r"write `qos: \{priority: 3\}`"):
+        TrafficStream.model_validate(_flow(qos=3))
+
+
+@pytest.mark.parametrize("value", [0, 15])
+def test_qos_accepts_every_priority(value):
+    assert TrafficStream.model_validate(_flow(qos={"priority": value})).qos == Qos(priority=value)
+
+
+def test_qos_targets():
+    """Each target is optional; the priority defaults to 0."""
+    qos = TrafficStream.model_validate(
+        _flow(qos={"target_execution_time": 40000, "target_throughput": 50})
+    ).qos
+    assert (qos.priority, qos.target_execution_time, qos.target_throughput) == (0, 40000, 50)
+    qos = TrafficStream.model_validate(_flow(qos={"priority": 5, "target_throughput": 12.5})).qos
+    assert (qos.priority, qos.target_execution_time, qos.target_throughput) == (5, None, 12.5)
+
+
+@pytest.mark.parametrize(
+    "qos", [{"target_execution_time": 0}, {"target_throughput": 0}, {"target_throughput": 100}]
+)
+def test_qos_accepts_boundary_targets(qos):
+    assert TrafficStream.model_validate(_flow(qos=qos)).qos == Qos(**qos)
+
+
+def test_traffic_stream_accepts_the_last_release_cycle():
+    assert TrafficStream.model_validate(_flow(start_time=2**32 - 1)).start_time == 2**32 - 1
 
 
 def test_traffic_rejects_two_flows_on_one_initiator():
@@ -131,26 +168,59 @@ def test_traffic_rejects_two_flows_on_one_initiator():
 def test_example_traffic_files_parse(name):
     """The example traffic files have no `start_time`/`qos` and keep their defaults."""
     traffic = parse_traffic_cfg(EXAMPLES_DIR / "traffic" / f"{name}.yml")
-    assert all(f.start_time == 0 and f.qos == 0 for f in traffic.traffic_flows)
+    assert all(f.start_time == 0 and f.qos == Qos() for f in traffic.traffic_flows)
 
 
 @pytest.mark.parametrize("name", ["nw_mesh_xy_qos", "axi_mesh_xy_qos"])
 def test_example_qos_traffic_files(tmp_path, name):
-    """The QoS example traffic files have release cycle and QoS level."""
+    """The QoS example traffic files have release cycles, priorities and targets."""
     network_name = name.removesuffix("_qos")
     cfg = EXAMPLES_DIR / "traffic" / f"{name}.yml"
     gen_traffic_cfg(cfg, _network(network_name), "t", tmp_path)
 
     num_y = 4
     flows = parse_traffic_cfg(cfg).traffic_flows
-    assert len({f.start_time for f in flows}) > 1 and len({f.qos for f in flows}) > 1
+    assert len({f.start_time for f in flows}) > 1 and len({f.qos.priority for f in flows}) > 1
+    assert any(f.qos.target_execution_time is not None for f in flows)
+    assert any(f.qos.target_throughput is not None for f in flows)
     for flow in flows:
         idx = flow.initiator[0] * num_y + flow.initiator[1]
         jobs = _jobs(tmp_path / f"t_{idx}.txt") + _jobs(tmp_path / f"t_{idx + 100}.txt")
         assert jobs
-        assert all(job[:2] == [str(flow.start_time), str(flow.qos)] for job in jobs)
+        assert all(job[:2] == [str(flow.start_time), str(flow.qos.priority)] for job in jobs)
     # Some nodes have no flow: their DMAs stay idle.
     assert len(flows) < 16
+
+
+def test_traffic_cfg_targets_do_not_reach_the_job_files(tmp_path):
+    """A flow with targets gets the same jobs as without them: only the priority is written."""
+    network = _network()
+    jobs = {}
+    for case, qos in [
+        ("priority", {"priority": 9}),
+        ("targets", {"priority": 9, "target_execution_time": 40000}),
+    ]:
+        cfg = _write_traffic_cfg(tmp_path / f"{case}.yml", [_flow(start_time=500, qos=qos)])
+        gen_traffic_cfg(cfg, network, "t", tmp_path / case)
+        jobs[case] = _jobs(tmp_path / case / "t_0.txt")
+    assert jobs["targets"] == jobs["priority"]
+    assert jobs["priority"][0][:2] == ["500", "9"]
+
+
+def test_traffic_cfg_verbose_prints_priority_and_targets(tmp_path, capsys):
+    cfg = _write_traffic_cfg(
+        tmp_path / "traffic.yml",
+        [
+            _flow(name="a", qos={"priority": 5, "target_execution_time": 40000}),
+            _flow(name="b", initiator=[0, 1], qos={"target_throughput": 12.5}),
+            _flow(name="c", initiator=[0, 2], qos={"priority": 3}),
+        ],
+    )
+    gen_traffic_cfg(cfg, _network(), "t", tmp_path / "jobs", verbose=True)
+    out = capsys.readouterr().out
+    assert "Priority  : 5\n    Targets   : execution time 40000 cycles\n" in out
+    assert "Priority  : 0\n    Targets   : throughput 12.5 %\n" in out
+    assert "Priority  : 3\n    Targets   : none\n" in out
 
 
 def test_job_string_starts_with_release_cycle_and_qos():
@@ -171,7 +241,7 @@ def test_traffic_cfg_jobs(tmp_path):
                 initiator=[0, 1],
                 endpoint=[2, 3],
                 start_time=500,
-                qos=9,
+                qos={"priority": 9},
                 narrow_burst={"number": 1, "length": 2},
                 wide_burst={"number": 2, "length": 4},
             ),
